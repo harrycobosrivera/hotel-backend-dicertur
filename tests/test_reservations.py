@@ -1,3 +1,4 @@
+import asyncio
 from datetime import datetime, timedelta, timezone
 from uuid import UUID
 
@@ -107,11 +108,26 @@ async def test_reservation_payments_companions_and_expiration(
         assert response.status_code == 201, response.text
         return response.json()["data"]
 
+    retry_headers = {**admin_headers, "Idempotency-Key": "direct-reservation-retry"}
     unknown_code = await client.post(
-        prefix, headers=admin_headers, json={**payload, "discount_code": "HT12345678"}
+        prefix, headers=retry_headers, json={**payload, "discount_code": "HT12345678"}
     )
     assert unknown_code.status_code == 404
-    paid = await create()
+
+    async def submit_reservation():
+        return await client.post(prefix, headers=retry_headers, json=payload)
+
+    if db.get_bind().dialect.name == "postgresql":
+        first, replay = await asyncio.gather(submit_reservation(), submit_reservation())
+    else:
+        first, replay = await submit_reservation(), await submit_reservation()
+    assert first.status_code == replay.status_code == 201
+    paid = first.json()["data"]
+    assert replay.json()["data"]["id"] == paid["id"]
+    conflict = await client.post(
+        prefix, headers=retry_headers, json={**payload, "full_name": "Otro huésped"}
+    )
+    assert conflict.status_code == 409
     unpaid = await create()
     complimentary = await create(status="RESERVA SIN PAGOS")
     discounted = await create(discount_code="ht00000042")

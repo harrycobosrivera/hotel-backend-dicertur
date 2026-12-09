@@ -81,9 +81,10 @@ async def unexpected_error_handler(
     exc: Exception,
 ) -> JSONResponse:
     logger.error(
-        "Error inesperado en %s %s",
+        "Error inesperado en %s %s (request_id=%s)",
         request.method,
-        request.url.path,
+        getattr(request.scope.get("route"), "path", None),
+        getattr(request.state, "request_id", None),
         exc_info=(type(exc), exc, exc.__traceback__),
     )
 

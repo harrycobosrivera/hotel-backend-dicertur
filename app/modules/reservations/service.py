@@ -2,17 +2,20 @@ import asyncio
 import logging
 from datetime import datetime, timedelta, timezone
 from decimal import ROUND_HALF_UP, Decimal
+from hashlib import sha256
 from uuid import UUID
 
 from asyncpg import InterfaceError, PostgresError
 from sqlalchemy import func, or_, select, update
+from sqlalchemy.dialects.postgresql import insert as pg_insert
+from sqlalchemy.dialects.sqlite import insert as sqlite_insert
 from sqlalchemy.exc import SQLAlchemyError
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import joinedload, selectinload
 
 from app.api.dependencies import DbSession
 from app.core.exceptions import AppError, ConflictError, NotFoundError
-from app.db.session import AsyncSessionLocal, engine
+from app.db.session import AsyncSessionLocal, listener_engine
 from app.modules.culqi.models import PROCESSING, CulqiCharge
 from app.modules.payment_methods.models import PaymentMethod
 from app.modules.rooms.models import Rate, Room
@@ -22,6 +25,7 @@ from .choices import ReservationStatus
 from .models import (
     Companion,
     Reservation,
+    ReservationCreation,
     ReservationDetail,
     ReservationDiscountCode,
     ReservationPayment,
@@ -126,7 +130,7 @@ async def listen_for_expirations() -> None:
     def wake_up(*_):
         changed.set()
 
-    async with engine.connect() as connection:
+    async with listener_engine.connect() as connection:
         raw = (await connection.get_raw_connection()).driver_connection
         raw.add_termination_listener(wake_up)
         try:
@@ -290,3 +294,31 @@ async def stage_reservation(data: ReservationCreate, session: AsyncSession) -> R
         )
     await session.flush()
     return reservation
+
+
+async def create_reservation_once(
+    session: AsyncSession, data: ReservationCreate, user_id: UUID, key: str
+) -> UUID:
+    fingerprint = sha256(data.model_dump_json().encode()).hexdigest()
+    insert = pg_insert if session.get_bind().dialect.name == "postgresql" else sqlite_insert
+    # La clave se reclama antes de crear la reserva y se confirma en la misma transacción.
+    claimed = await session.scalar(
+        insert(ReservationCreation)
+        .values(user_id=user_id, key=key, fingerprint=fingerprint)
+        .on_conflict_do_nothing(
+            index_elements=[ReservationCreation.user_id, ReservationCreation.key]
+        )
+        .returning(ReservationCreation.key)
+    )
+    creation = await session.get(ReservationCreation, (user_id, key))
+    assert creation is not None
+    if claimed is None:
+        if creation.fingerprint != fingerprint:
+            raise ConflictError("La clave de idempotencia ya se usó con otros datos.")
+        assert creation.reservation_id is not None
+        return creation.reservation_id
+
+    reservation = await stage_reservation(data, session)
+    creation.reservation_id = reservation.id
+    await session.commit()
+    return reservation.id

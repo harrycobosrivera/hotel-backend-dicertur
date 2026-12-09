@@ -9,8 +9,9 @@ def test_migration_chain_and_postgresql_sql():
     output = StringIO()
     config = Config("alembic.ini", output_buffer=output)
     scripts = ScriptDirectory.from_config(config)
-    assert scripts.get_current_head() == "0d95be68c3a1"
+    assert scripts.get_current_head() == "1838ea467ca2"
     assert [revision.revision for revision in scripts.walk_revisions()] == [
+        "1838ea467ca2",
         "0d95be68c3a1",
         "ed834a961b20",
         "4fe92b815103",
@@ -76,6 +77,10 @@ def test_migration_chain_and_postgresql_sql():
     assert "CREATE TABLE reservation_payments (" in sql
     assert "CREATE TABLE reservation_quotes (" in sql
     assert "CREATE TABLE reservation_discount_codes (" in sql
+    assert "CREATE TABLE reservation_creations (" in sql
+    assert (
+        "CREATE INDEX ix_reservations_status_created_at ON reservations (status, created_at)" in sql
+    )
     assert "ALTER TABLE reservation_companions ADD COLUMN gender VARCHAR(9)" in sql
     assert "'reservations.record_payment'" in sql
     assert "'tills.transfer'" in sql

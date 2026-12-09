@@ -45,12 +45,15 @@ async def test_health_and_all_routers_are_present(client):
     )
 
 
-async def test_unexpected_errors_are_json_with_cors():
+async def test_unexpected_errors_are_json_with_cors(caplog):
+    import json
+
     from fastapi import FastAPI
     from httpx import ASGITransport, AsyncClient
     from starlette.middleware.cors import CORSMiddleware
 
     from app.core.exception_handlers import register_exception_handlers
+    from app.core.request_logging import RequestLoggingMiddleware
 
     application = FastAPI(debug=False)
     register_exception_handlers(application)
@@ -59,12 +62,30 @@ async def test_unexpected_errors_are_json_with_cors():
     async def fail():
         raise RuntimeError("internal-detail-must-not-be-exposed")
 
-    wrapped = CORSMiddleware(application, allow_origins=["http://localhost:5173"])
+    wrapped = RequestLoggingMiddleware(
+        CORSMiddleware(
+            application,
+            allow_origins=["http://localhost:5173"],
+            expose_headers=["X-Request-ID"],
+        )
+    )
     async with AsyncClient(
         transport=ASGITransport(app=wrapped, raise_app_exceptions=False), base_url="http://test"
     ) as client:
-        response = await client.get("/fail", headers={"Origin": "http://localhost:5173"})
+        response = await client.get(
+            "/fail?value=excluded-from-request-log",
+            headers={"Origin": "http://localhost:5173", "X-Request-ID": "test-error"},
+        )
     assert response.status_code == 500
     assert response.headers["access-control-allow-origin"] == "http://localhost:5173"
+    assert response.headers["access-control-expose-headers"] == "X-Request-ID"
+    assert response.headers["x-request-id"] == "test-error"
     assert response.json()["success"] is False
     assert "internal-detail" not in response.text
+    [entry] = [r.getMessage() for r in caplog.records if r.name == "uvicorn.error.http"]
+    request_log = json.loads(entry)
+    assert request_log["request_id"] == "test-error"
+    assert request_log["route"] == "/fail"
+    assert request_log["duration_ms"] >= 0
+    assert request_log["status_code"] == 500
+    assert "excluded-from-request-log" not in entry

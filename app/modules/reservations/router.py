@@ -4,7 +4,7 @@ from secrets import randbelow
 from typing import Annotated
 from uuid import UUID
 
-from fastapi import APIRouter, Depends, HTTPException, Query, status
+from fastapi import APIRouter, Depends, Header, HTTPException, Query, status
 from sqlalchemy import func, select, true
 from sqlalchemy.dialects.postgresql import insert as pg_insert
 from sqlalchemy.dialects.sqlite import insert as sqlite_insert
@@ -16,6 +16,7 @@ from app.core.responses import ApiResponse
 from app.modules.auth.dependencies import require_permissions
 from app.modules.payment_methods.models import PaymentMethod
 from app.modules.rooms.models import RoomType
+from app.modules.users.models import User
 
 from .choices import ReservationStatus
 from .models import Reservation, ReservationDetail, ReservationDiscountCode, ReservationPayment
@@ -35,6 +36,7 @@ from .schemas import (
 )
 from .service import (
     apply_reservation_discount,
+    create_reservation_once,
     expire_unpaid_reservations,
     find_reservation,
     has_processing_charge,
@@ -173,12 +175,23 @@ async def list_reservations(session: DbSession, pagination: Pagination):
     summary="Crear reserva",
     response_model=ApiResponse[ReservationRead],
     status_code=status.HTTP_201_CREATED,
-    dependencies=[Depends(require_permissions("reservations.create"))],
 )
-async def create_reservation(data: ReservationCreate, session: DbSession):
-    reservation = await stage_reservation(data, session)
-    await session.commit()
-    reservation = await find_reservation(session, reservation.id)
+async def create_reservation(
+    data: ReservationCreate,
+    session: DbSession,
+    user: Annotated[User, Depends(require_permissions("reservations.create"))],
+    key: Annotated[
+        str | None,
+        Header(alias="Idempotency-Key", min_length=1, max_length=100, pattern=r"^[!-~]+$"),
+    ] = None,
+):
+    if key is None:
+        reservation = await stage_reservation(data, session)
+        await session.commit()
+        reservation_id = reservation.id
+    else:
+        reservation_id = await create_reservation_once(session, data, user.id, key)
+    reservation = await find_reservation(session, reservation_id)
     return ApiResponse[ReservationRead](data=ReservationRead.model_validate(reservation))
 
 

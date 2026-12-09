@@ -1,5 +1,6 @@
 from collections import Counter
-from datetime import datetime, timedelta
+from collections.abc import Sequence
+from datetime import date, datetime, timedelta
 from io import BytesIO
 from pathlib import Path
 
@@ -9,6 +10,7 @@ from openpyxl.utils import get_column_letter
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import joinedload, selectinload
+from starlette.concurrency import run_in_threadpool
 
 from app.modules.reservations.models import Reservation
 from app.modules.reservations.schemas import PERU_TIME
@@ -44,6 +46,17 @@ async def generate_guest_register(
         )
     ).all()
     countries = dict((await session.execute(select(Country.code, Country.name))).all())
+    return await run_in_threadpool(render_guest_register, period, start, end, now, stays, countries)
+
+
+def render_guest_register(
+    period: ReportPeriod,
+    start: date,
+    end: date,
+    now: datetime,
+    stays: Sequence[Reservation],
+    countries: dict[str, str],
+) -> bytes:
     book = load_workbook(TEMPLATE)
     sheet = book.active
     sheet["A1"] = f"REGISTRO MENSUAL DE HUÉSPEDES - {period.month.label.upper()} {period.year}"

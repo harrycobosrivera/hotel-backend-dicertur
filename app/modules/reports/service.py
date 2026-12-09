@@ -1,4 +1,5 @@
 from collections import Counter, defaultdict
+from collections.abc import Sequence
 from dataclasses import dataclass, field
 from datetime import date, datetime, time, timedelta, timezone
 from decimal import ROUND_HALF_UP, Decimal
@@ -8,9 +9,10 @@ from uuid import UUID
 
 from openpyxl import load_workbook
 from openpyxl.worksheet.worksheet import Worksheet
-from sqlalchemy import select
+from sqlalchemy import Row, select
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import joinedload, selectinload
+from starlette.concurrency import run_in_threadpool
 
 from app.core.exceptions import ConflictError, NotFoundError
 from app.modules.companies.models import Branch, Company
@@ -294,14 +296,39 @@ async def generate_report(
     people = list(
         (await session.scalars(select(Person).options(selectinload(Person.assignments)))).all()
     )
-    workers = staff_for_period(people, start, end, branch_ids[0] if branch_ids else None)
+    return await run_in_threadpool(
+        render_report,
+        period,
+        start,
+        end,
+        now,
+        companies[0],
+        rooms,
+        stays,
+        people,
+        branch_ids[0] if branch_ids else None,
+    )
+
+
+def render_report(
+    period: ReportPeriod,
+    start: date,
+    end: date,
+    now: datetime,
+    company: Row[tuple[Company, str, str, str]],
+    rooms: list[Room],
+    stays: Sequence[Reservation],
+    people: list[Person],
+    branch_id: UUID | None,
+) -> bytes:
+    workers = staff_for_period(people, start, end, branch_id)
 
     book = load_workbook(TEMPLATE)
     sheet = book.active
     month_name = period.month.label.upper()
     sheet["A1"] = f"REPORTE DE RESERVACIONES - MES {month_name} DE AÑO {period.year}"
     sheet["A34"] = f"CAPÍTULO III: NÚMERO DE ARRIBOS DE HUÉSPEDES POR DÍA DEL MES {month_name}"
-    fill_company(sheet, *companies[0])
+    fill_company(sheet, *company)
 
     room_rows = {row: RoomCounts() for row in (24, 25, 27, 28, 29, 30)}
     add_capacity(room_rows, rooms)

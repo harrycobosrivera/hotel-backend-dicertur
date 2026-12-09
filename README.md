@@ -25,6 +25,7 @@ Edita `.env` y conserva el archivo fuera del control de versiones.
 | Variable | Uso |
 | --- | --- |
 | `DATABASE_URL` | Conexión con el formato `postgresql+asyncpg://usuario:contraseña@localhost:5432/base`. |
+| `DB_POOL_SIZE`, `DB_MAX_OVERFLOW`, `DB_POOL_TIMEOUT_SECONDS` | Por proceso de la API, controlan el tamaño del pool (5), las conexiones adicionales (10) y la espera máxima en segundos (30). El listener de caducidad abre una conexión dedicada adicional por proceso. |
 | `JWT_SECRET_KEY` | Clave generada en el paso anterior, de al menos 32 caracteres. |
 | `CORS_ORIGINS` | Lista JSON de los orígenes del frontend, por ejemplo `["http://localhost:5173"]`. |
 | `DEBUG` | Usa `false` para este flujo. |
@@ -67,6 +68,12 @@ Las rutas de la tabla llevan el prefijo `/api/v1`. Los listados paginados admite
 - `POST /api/v1/integrations/email` requiere `integrations.send_email`. Envía `email`, `asunto` y `mensaje`. `archivo` es opcional y admite base64, con hasta 10 MiB una vez decodificado. El servidor usa la configuración `SMTP_*`.
 - `POST /api/v1/integrations/reniec` requiere `integrations.lookup_dni`. Envía `{"dni": "12345678"}` como JSON. Los ocho dígitos deben viajar como texto para conservar ceros iniciales. La respuesta exitosa tiene solo `success` y `data`. Configura `TOKEN_RENIEC` en el `.env` del backend. [Consulta RENIEC básica de Scrall](https://www.scrall.net/apis/reniec_basico)
 
+## Registro de solicitudes
+
+Las respuestas incluyen `X-Request-ID`. Puedes enviar un identificador de hasta 64 caracteres compuesto por letras ASCII, números, puntos, guiones y guiones bajos. Si falta o no cumple ese formato, la API genera uno.
+
+Busca el ID en los logs de Uvicorn. El evento `http.request` incluye método, plantilla de ruta, código HTTP y duración en milisegundos hasta el envío del cuerpo. El error inesperado incluye el mismo ID junto con la traza de la excepción. Los campos `status_code`, `route` y `duration_ms` se pueden usar en un colector para calcular la tasa de errores y el percentil de latencia por ruta.
+
 ## Autenticación y permisos
 
 - `POST /api/v1/auth/login` recibe `username` y `password` como datos de formulario. Usa el token de acceso como `Authorization: Bearer <token>`. El login y `GET /api/v1/users/me` devuelven `is_admin` y los códigos de permiso del perfil.
@@ -80,6 +87,7 @@ Una reserva guarda la habitación, la tarifa, los datos del huésped y sus acomp
 - Una reserva ordinaria empieza en `RESERVADO`. Un abono cambia el estado a `RESERVA CON PAGOS PARCIALES` y el pago total la deja en `CONFIRMADO`. Las reservas de cortesía usan `RESERVA SIN PAGOS`.
 - Las reservas ordinarias impagas caducan a las 24 horas de su creación. El worker usa PostgreSQL `LISTEN/NOTIFY` para esperar hasta el próximo vencimiento. Si la API estuvo apagada, procesa los vencimientos pendientes al arrancar.
 - `PATCH /api/v1/reservations/{id}/payment` recibe el **monto acumulado pagado**. `GET /api/v1/reservations/{id}/payments` agrupa los abonos por método e informa el monto histórico sin método identificado.
+- Para reintentar `POST /api/v1/reservations`, envía un encabezado `Idempotency-Key` con hasta 100 caracteres ASCII imprimibles sin espacios. Para el mismo usuario, reenviar la clave y el mismo cuerpo devuelve la reserva ya creada. Si envías la misma clave con otro cuerpo válido, la API devuelve `409`. El encabezado es opcional.
 - Las aperturas, los cierres, los movimientos, las transferencias y las anulaciones de caja requieren `Idempotency-Key`. Envía montos positivos y distingue `INGRESO` de `EGRESO` con `direction`. El arqueo compara el efectivo esperado con el contado. Una transferencia registra ambos movimientos en una transacción y exige un turno abierto en cada caja.
 
 ### Códigos de descuento

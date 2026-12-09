@@ -3,7 +3,17 @@ from decimal import Decimal
 from typing import ClassVar
 from uuid import UUID, uuid4
 
-from sqlalchemy import CheckConstraint, DateTime, Enum, ForeignKey, Numeric, String, func, true
+from sqlalchemy import (
+    CheckConstraint,
+    DateTime,
+    Enum,
+    ForeignKey,
+    Index,
+    Numeric,
+    String,
+    func,
+    true,
+)
 from sqlalchemy.orm import Mapped, mapped_column, relationship
 
 from app.core.document_types import DocumentType
@@ -30,7 +40,10 @@ def document_type_column():
 class Reservation(UUIDMixin, TimestampMixin, Base):
     __tablename__ = "reservations"
     __permission_actions__: ClassVar[tuple[str, ...]] = ()
-    __table_args__ = (CheckConstraint("check_out > check_in", name="valid_stay"),)
+    __table_args__ = (
+        CheckConstraint("check_out > check_in", name="valid_stay"),
+        Index("ix_reservations_status_created_at", "status", "created_at"),
+    )
 
     check_in: Mapped[datetime] = mapped_column(DateTime(timezone=True))
     check_out: Mapped[datetime] = mapped_column(DateTime(timezone=True))
@@ -60,7 +73,6 @@ class Reservation(UUIDMixin, TimestampMixin, Base):
         ),
         default=ReservationStatus.BOOKED,
         server_default=ReservationStatus.BOOKED.value,
-        index=True,
     )
     country_code: Mapped[str] = mapped_column(
         ForeignKey("ubigeo_countries.code", ondelete="RESTRICT")
@@ -102,6 +114,19 @@ class Reservation(UUIDMixin, TimestampMixin, Base):
     @property
     def rate_name(self) -> str:
         return self.rate.name
+
+
+class ReservationCreation(Base):
+    __tablename__ = "reservation_creations"
+
+    user_id: Mapped[UUID] = mapped_column(
+        ForeignKey("users.id", ondelete="CASCADE"), primary_key=True
+    )
+    key: Mapped[str] = mapped_column(String(100), primary_key=True)
+    fingerprint: Mapped[str] = mapped_column(String(64))
+    reservation_id: Mapped[UUID | None] = mapped_column(
+        ForeignKey("reservations.id", ondelete="RESTRICT"), unique=True
+    )
 
 
 class Companion(UUIDMixin, TimestampMixin, Base):

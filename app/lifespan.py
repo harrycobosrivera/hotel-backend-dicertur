@@ -4,7 +4,7 @@ from contextlib import asynccontextmanager, suppress
 
 from fastapi import FastAPI
 
-from .db.session import engine
+from .db.session import engine, listener_engine
 from .modules.reservations.service import run_reservation_expiration
 
 
@@ -17,4 +17,5 @@ async def lifespan(app: FastAPI) -> AsyncIterator[None]:
         expiration.cancel()
         with suppress(asyncio.CancelledError):
             await expiration
+        await listener_engine.dispose()
         await engine.dispose()
