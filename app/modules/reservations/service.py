@@ -256,7 +256,8 @@ async def apply_reservation_discount(
 
 
 async def stage_reservation(data: ReservationCreate, session: AsyncSession) -> Reservation:
-    room = await session.get(Room, data.room_id)
+    # PostgreSQL serializa el alta para una habitación hasta confirmar la transacción.
+    room = await session.get(Room, data.room_id, with_for_update=True)
     if room is None:
         raise NotFoundError("Habitación no encontrada.")
     if await session.get(Rate, data.rate_id) is None:
@@ -266,13 +267,25 @@ async def stage_reservation(data: ReservationCreate, session: AsyncSession) -> R
     if data.payment_method_id is not None:
         await validate_method(session, data.payment_method_id)
     now = datetime.now(timezone.utc)
+    status = initial_status(data, now)
+    released_statuses = (ReservationStatus.CANCELED, ReservationStatus.EXPIRED)
+    if data.is_active and status not in released_statuses:
+        overlap = select(Reservation.id).where(
+            Reservation.room_id == room.id,
+            Reservation.is_active,
+            Reservation.status.not_in(released_statuses),
+            Reservation.check_in < data.check_out,
+            Reservation.check_out > data.check_in,
+        )
+        if await session.scalar(select(overlap.exists())):
+            raise ConflictError("La habitación ya tiene una reserva para esas fechas.")
     values = data.model_dump(
         exclude={"status", "companions", "detail", "created_at", "discount_code"}
     )
     reservation = Reservation(
         **values,
         created_at=data.created_at or now,
-        status=initial_status(data, now),
+        status=status,
         companions=[Companion(**person.model_dump()) for person in data.companions],
         detail=ReservationDetail(**data.detail.model_dump(exclude_none=True))
         if data.detail

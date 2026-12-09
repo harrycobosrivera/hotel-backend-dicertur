@@ -128,9 +128,13 @@ async def test_reservation_payments_companions_and_expiration(
         prefix, headers=retry_headers, json={**payload, "full_name": "Otro huésped"}
     )
     assert conflict.status_code == 409
-    unpaid = await create()
-    complimentary = await create(status="RESERVA SIN PAGOS")
-    discounted = await create(discount_code="ht00000042")
+    unpaid = await create(check_in="01-07-2025 14:00", check_out="05-07-2025 11:00")
+    complimentary = await create(
+        status="RESERVA SIN PAGOS", check_in="08-07-2025 14:00", check_out="12-07-2025 11:00"
+    )
+    discounted = await create(
+        discount_code="ht00000042", check_in="15-07-2025 14:00", check_out="19-07-2025 11:00"
+    )
     assert discounted["discount_code"] == "HT00000042"
     assert discounted["detail"]["final_total"] == "198.00"
     for _ in range(2):
@@ -172,21 +176,51 @@ async def test_reservation_payments_companions_and_expiration(
         assert response.status_code == 200, response.text
         assert response.json()["data"]["reservation_id"] == paid["id"]
 
-    response = await client.post(quotes_path, headers=admin_headers, json=quote_payload)
-    assert response.status_code == 201
-    conversion_path = f"{quotes_path}/{response.json()['data']['id']}/reservation"
+    adjacent_stay = {
+        **quote_payload,
+        "check_in": payload["check_out"],
+        "check_out": "19-06-2025 19:00",
+    }
+    competing_quotes = []
+    for _ in range(2):
+        response = await client.post(quotes_path, headers=admin_headers, json=adjacent_stay)
+        assert response.status_code == 201, response.text
+        competing_quotes.append(f"{quotes_path}/{response.json()['data']['id']}")
     await db.execute(update(Rate).where(Rate.id == rate.id).values(price=99))
     await db.commit()
     guest = {key: value for key, value in payload.items() if key not in (*quote_payload, "detail")}
-    response = await client.post(conversion_path, headers=admin_headers, json=guest)
-    assert response.status_code == 201, response.text
+
+    async def convert(path):
+        return await client.post(f"{path}/reservation", headers=admin_headers, json=guest)
+
+    if db.get_bind().dialect.name == "postgresql":
+        results = await asyncio.gather(*(convert(path) for path in competing_quotes))
+    else:
+        results = [await convert(path) for path in competing_quotes]
+    assert sorted(result.status_code for result in results) == [201, 409]
+    winner = next(index for index, result in enumerate(results) if result.status_code == 201)
+    response = results[winner]
     converted = response.json()["data"]
     assert converted["room_id"] == payload["room_id"]
     assert converted["detail"]["final_total"] == "220.00"
     assert converted["detail"]["amount_remaining"] == "220.00"
     assert converted["companions"][0]["document_number"] == "01234567"
-    replay = await client.post(conversion_path, headers=admin_headers, json=guest)
+    replay = await convert(competing_quotes[winner])
+    assert replay.status_code == 201
     assert replay.json()["data"]["id"] == converted["id"]
+    loser = competing_quotes[1 - winner]
+    response = await client.get(loser, headers=admin_headers)
+    assert response.json()["data"]["reservation_id"] is None
+    response = await client.post(
+        prefix,
+        headers=admin_headers,
+        json={**payload, "check_in": "18-06-2025 14:00", "check_out": "20-06-2025 11:00"},
+    )
+    assert response.status_code == 409
+    response = await client.patch(f"{prefix}/{converted['id']}/cancel", headers=admin_headers)
+    assert response.status_code == 200
+    response = await convert(loser)
+    assert response.status_code == 201, response.text
 
     payment_path = f"{prefix}/{paid['id']}/payment"
     response = await client.patch(

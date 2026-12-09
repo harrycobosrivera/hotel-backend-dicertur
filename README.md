@@ -102,6 +102,8 @@ El popup puede consultar `GET /api/v1/reservations/discount-codes` sin autentica
 
 La API calcula `quoted_total` en soles multiplicando el precio de la tarifa vigente por las noches entre las fechas locales de entrada y salida. La tarifa debe estar activa y asignada a la habitación. El total queda guardado con la cotización. Para generar un precio antes de reservar, envía `room_id`, `rate_id`, `check_in`, `check_out` y `valid_until` como fecha y hora de vencimiento futura. La cotización por sí sola no bloquea la habitación.
 
+Al convertir una cotización o crear una reserva directa, la API responde `409` si la habitación tiene una reserva activa que cruza esas fechas. Las reservas canceladas o caducadas liberan el intervalo. Se permite una entrada a la misma hora que la salida anterior.
+
 | Ruta | Permiso | Uso |
 | --- | --- | --- |
 | `POST /api/v1/reservations/quotes` | `reservations.quotes_create` | Crear una cotización de al menos una noche. |
